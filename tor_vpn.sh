@@ -22,10 +22,15 @@ PID_FILE="/tmp/tor_rotator.pid"
 
 function rotate_loop() {
     while true; do
-        sleep 300 # Rotate every 5 minutes
-        echo "🔄 [Rotator] Requesting new circuit (New Circuit)..."
-        # Sending NEWNYM signal via netcat to Tor Control Port
+        sleep 300 
+        
+        echo "🔄 [Rotator] Requesting new circuit..."
         echo -e 'AUTHENTICATE ""\nsignal NEWNYM\nQUIT' | nc localhost $CONTROL_PORT > /dev/null 2>&1
+        
+        sleep 10 
+        
+        NEW_IP=$(curl -s --socks5-hostname "$TOR_IP:$TOR_PORT" --connect-timeout 5 "$CHECK_URL")
+        echo "✨ [Rotator] IP Changed to: $NEW_IP"
     done
 }
 
