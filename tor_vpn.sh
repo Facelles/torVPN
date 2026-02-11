@@ -1,129 +1,132 @@
 #!/bin/bash
 
+# Fix PATH for sudo/root execution (ensures brew, tor, etc. are found)
+export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 # =================CONFIGURATION=================
-INTERFACE="Wi-Fi"   # Change to "Ethernet" if using a cable
+INTERFACE="Wi-Fi"
 TOR_IP="127.0.0.1"
 TOR_PORT=9050
 CONTROL_PORT=9051
-
-# URL to check IP (JSON format is easier for parsing)
 CHECK_URL="https://api.ipify.org"
-
 # ===============================================
 
-# Root check (required for changing DNS/IPv6 settings)
-if [ "$EUID" -ne 0 ]; then 
-  echo "❌ Please run this script with sudo:"
-  echo "   sudo ./secure_tor.sh on"
+# Minimalist logo
+print_banner() {
+    # clear (Removed to preserve error logs)
+    echo -e "\033[1;31m"
+    echo "  [🩻] TOR VPN | SHADOW_MODE"
+    echo -e "\033[0m"
+    echo "----------------------------------------"
+}
+
+# Root privilege check
+if [ "$(id -u)" -ne 0 ]; then 
+  echo "❌ Error: Elevation required. Run: sudo $0 on"
   exit 1
 fi
 
-PID_FILE="/tmp/tor_rotator.pid"
+rotate_loop() {
+    USER_TTY="$1"
+    
+    if [ -z "$USER_TTY" ]; then
+        USER_TTY=$(tty)
+    fi
 
-function rotate_loop() {
+    echo -e "\n\033[1;35m⏳ [Rotator] ROTATOR STARTED! Changing IP every 300s...\033[0m" > "$USER_TTY"
+    
     while true; do
-        sleep 300 
+        sleep 300
         
-        echo "🔄 [Rotator] Requesting new circuit..."
-        echo -e 'AUTHENTICATE ""\nsignal NEWNYM\nQUIT' | nc localhost $CONTROL_PORT > /dev/null 2>&1
+        echo -e 'AUTHENTICATE ""\r\nSIGNAL NEWNYM\r\nQUIT' | nc 127.0.0.1 $CONTROL_PORT
         
-        sleep 10 
+        sleep 3 
         
-        NEW_IP=$(curl -s --socks5-hostname "$TOR_IP:$TOR_PORT" --connect-timeout 5 "$CHECK_URL")
-        echo "✨ [Rotator] IP Changed to: $NEW_IP"
+        NEW_IP=$(curl -s --socks5-hostname "$TOR_IP:$TOR_PORT" --connect-timeout 7 "$CHECK_URL")
+        
+        if [ -n "$NEW_IP" ]; then
+            echo -e "\033[1;32m🔄 [$(date +%H:%M:%S)] NEW IP: $NEW_IP\033[0m" > "$USER_TTY"
+        else
+            echo -e "\033[1;31m⚠️ [$(date +%H:%M:%S)] IP rotation requested, but failed to fetch new IP.\033[0m" > "$USER_TTY"
+        fi
     done
 }
-
 function enable_tor() {
-    echo "========================================"
-    echo "🛡️  ACTIVATING SECURE TOR MODE"
-    echo "========================================"
+    print_banner
 
-    # 1. Check if Tor is running
+    echo -n "🌍 Initializing... Your real IP: "
+    REAL_IP=$(curl -s --connect-timeout 5 "$CHECK_URL")
+    echo -e "\033[1;31m$REAL_IP\033[0m"
+
+    # 1. Tor Service Verification
     if ! lsof -i :$TOR_PORT > /dev/null; then
-        echo "⚠️  Tor is not running! Starting service..."
-        # Start as a service (if installed via brew) or just tor
-        brew services start tor 2>/dev/null || tor &
+        echo "⚙️  Starting Tor service..."
+        brew services start tor || tor &
         sleep 5
     fi
 
-    echo "🔍 Real IP (before change): $(curl -s --connect-timeout 3 $CHECK_URL)"
-
-    # 2. Disable IPv6 (Critical to prevent leaks)
-    echo "🚫 Blocking IPv6..."
+    # 2. macOS Network Hardening
+    echo "🔒 Shielding network interface..."
     networksetup -setv6off "$INTERFACE"
-
-    # 3. Set SOCKS5 Proxy
-    echo "proxy Setting SOCKS5 proxy..."
     networksetup -setsocksfirewallproxy "$INTERFACE" "$TOR_IP" "$TOR_PORT"
     networksetup -setsocksfirewallproxystate "$INTERFACE" on
-
-    # 4. DNS KILL SWITCH (Blackhole)
-    echo "🕳️  Setting DNS Blackhole..."
     networksetup -setdnsservers "$INTERFACE" "127.0.0.1"
-
-    # Clear DNS cache (so old records don't leak)
-    echo "🧹 Clearing system DNS cache..."
+    
+    # Flush DNS cache to prevent leaks
     dscacheutil -flushcache; killall -HUP mDNSResponder
 
-    sleep 3
-
-    # 5. Connection Check
-    echo "----------------------------------------"
-    echo "🧐 Verifying anonymity..."
+    # 3. Encrypted Tunnel Verification
+    echo -n "📡 Routing through Tor... "
+    RES_DATA=$(curl -s -w "|%{time_total}" --socks5-hostname "$TOR_IP:$TOR_PORT" --connect-timeout 10 "$CHECK_URL")
     
-    # Check IP through Tor
-    TOR_RES=$(curl -s --socks5-hostname "$TOR_IP:$TOR_PORT" --connect-timeout 5 "$CHECK_URL")
-    
-    if [ -z "$TOR_RES" ]; then
-        echo "❌ ERROR: Tor is not responding. Internet might be blocked by DNS trap."
-        echo "   Ensure Tor is running correctly."
+    if [ -z "$RES_DATA" ] || [[ "$RES_DATA" == *"|0.000"* ]]; then
+        echo -e "\033[1;31mFAILED\033[0m"
         disable_tor
         exit 1
     else
-        echo "✅ SUCCESS! Your new IP: $TOR_RES"
-        echo "🔒 DNS leaks blocked (Direct DNS Traffic -> /dev/null)"
+        NEW_IP=$(echo "$RES_DATA" | cut -d'|' -f1)
+        LATENCY=$(echo "$RES_DATA" | cut -d'|' -f2)
+        LATENCY_MS=$(LC_ALL=C awk "BEGIN {print int($LATENCY * 1000)}")
+        
+        echo -e "\033[1;33mSUCCESS\033[0m"
+        echo -e "✅ TUNNEL ESTABLISHED: \033[1;33m$NEW_IP\033[0m (Ping: ${LATENCY_MS}ms)"
     fi
 
-    # Start rotator
-    rotate_loop &
-    echo $! > "$PID_FILE"
+    # 4. Background Rotator Initialization (БЕЗ ТИМЧАСОВИХ ФАЙЛІВ)
+    CURRENT_TTY=$(tty)
+    
+    SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+    SCRIPT_NAME=$(basename "$0")
+    FULL_PATH="$SCRIPT_DIR/$SCRIPT_NAME"
+
+    bash "$FULL_PATH" __rotator "$CURRENT_TTY" &
+    
+    disown
+
     echo "----------------------------------------"
-    echo "⚠️  WARNING: Browsers (Chrome/Safari) may still leak IP via WebRTC."
-    echo "    Use Tor Browser for 100% safety."
+    echo -e "📝 \033[1;32mRotator is running in background!\033[0m"
+    echo "   Logs will pop up in this window."
+    echo "   Command to stop: sudo $0 off"
+    echo "----------------------------------------"
 }
 
 function disable_tor() {
-    echo "========================================"
-    echo "🔓 DEACTIVATING SECURE TOR MODE"
-    echo "========================================"
-
-    # 1. Disable proxy
-    networksetup -setsocksfirewallproxystate "$INTERFACE" off
+    echo "🔓 Restoring system defaults..."
     
-    # 2. Reset DNS to Auto (from ISP)
-    # "Empty" forces macOS to fetch DNS via DHCP
+    # Revert Network Services
+    networksetup -setsocksfirewallproxystate "$INTERFACE" off
     networksetup -setdnsservers "$INTERFACE" "Empty"
-
-    # 3. Re-enable IPv6
     networksetup -setv6automatic "$INTERFACE"
+    
+    pkill -f "__rotator" 2>/dev/null
+    echo "🛑 Shadow process killed."
 
-    # 4. Clear cache after Tor usage
-    dscacheutil -flushcache; killall -HUP mDNSResponder
-
-    # 5. Stop rotator
-    if [ -f "$PID_FILE" ]; then
-        kill $(cat "$PID_FILE") 2>/dev/null
-        rm "$PID_FILE"
-    fi
-
-    echo "✅ Network settings restored."
-    echo "🌍 Current IP: $(curl -s --connect-timeout 3 $CHECK_URL)"
-    echo "========================================"
+    echo -n "🌍 System restored. Original IP: "
+    echo "$(curl -s --connect-timeout 3 $CHECK_URL)"
 }
-
+# Main Command Router
 case "$1" in
     on)  enable_tor ;;
     off) disable_tor ;;
-    *)   echo "Usage: sudo ./secure_tor.sh [on|off]" ;;
+    __rotator) rotate_loop "$2" ;; # Hidden internal command for the detached process
+    *)   echo "Usage: sudo $0 [on|off]" ;;
 esac
