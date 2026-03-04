@@ -27,10 +27,10 @@ fi
 
 # Check for dependencies
 check_deps() {
-    for cmd in tor curl nc gsettings; do
+    for cmd in tor curl nc gsettings dbus-launch; do
         if ! command -v $cmd &> /dev/null; then
             echo "⚠️ Missing dependency: $cmd. Installing..."
-            apt-get update && apt-get install -y tor curl netcat-openbsd
+            apt-get update && apt-get install -y tor curl netcat-openbsd dbus-x11
         fi
     done
 }
@@ -75,9 +75,11 @@ enable_tor() {
     # 2. Debian/GNOME Network Hardening
     # This sets the proxy for the GNOME Desktop environment (system-wide for most apps)
     echo "🔒 Shielding network via gsettings..."
-    sudo -u $(logname) gsettings set org.gnome.system.proxy mode 'manual'
-    sudo -u $(logname) gsettings set org.gnome.system.proxy.socks host "$TOR_IP"
-    sudo -u $(logname) gsettings set org.gnome.system.proxy.socks port $TOR_PORT
+    
+    # Run gsettings in dbus-run-session to avoid dconf "no dbus-launch" errors
+    sudo -u $(logname) dbus-run-session gsettings set org.gnome.system.proxy mode 'manual'
+    sudo -u $(logname) dbus-run-session gsettings set org.gnome.system.proxy.socks host "$TOR_IP"
+    sudo -u $(logname) dbus-run-session gsettings set org.gnome.system.proxy.socks port $TOR_PORT
     
     # Flush DNS cache (Standard on modern Debian/Ubuntu)
     if command -v resolvectl &> /dev/null; then
@@ -121,7 +123,7 @@ disable_tor() {
     echo "🔓 Restoring system defaults..."
     
     # Revert GNOME Proxy settings
-    sudo -u $(logname) gsettings set org.gnome.system.proxy mode 'none'
+    sudo -u $(logname) dbus-run-session gsettings set org.gnome.system.proxy mode 'none'
     
     pkill -f "__rotator" 2>/dev/null
     echo "🛑 Shadow process killed."
