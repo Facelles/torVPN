@@ -1,4 +1,3 @@
-[04.03.2026 4:57 PM] .: debian
 #!/bin/bash
 
 # Fix PATH for Linux environment
@@ -91,14 +90,14 @@ enable_tor() {
     echo -n "📡 Routing through Tor... "
     RES_DATA=$(curl -s -w "|%{time_total}" --socks5-hostname "$TOR_IP:$TOR_PORT" --connect-timeout 10 "$CHECK_URL")
     
-    if [ -z "$RES_DATA" ]  [[ "$RES_DATA" == *"|0.000"* ]]; then
+    if [ -z "$RES_DATA" ] || [[ "$RES_DATA" == *"|0.000"* ]]; then
         echo -e "\033[1;31mFAILED\033[0m"
         disable_tor
         exit 1
     else
         NEW_IP=$(echo "$RES_DATA" | cut -d'|' -f1)
         LATENCY=$(echo "$RES_DATA" | cut -d'|' -f2)
-        LATENCY_MS=$(echo "$LATENCY * 1000 / 1" | bc 2>/dev/null  awk "BEGIN {print int($LATENCY * 1000)}")
+        LATENCY_MS=$(echo "$LATENCY * 1000 / 1" | bc 2>/dev/null || awk "BEGIN {print int($LATENCY * 1000)}")
         
         echo -e "\033[1;33mSUCCESS\033[0m"
         echo -e "✅ TUNNEL ESTABLISHED: \033[1;33m$NEW_IP\033[0m (Ping: ${LATENCY_MS}ms)"
@@ -117,7 +116,8 @@ enable_tor() {
     echo "   Command to stop: sudo $0 off"
     echo "----------------------------------------"
 }
-[04.03.2026 4:57 PM] .: disable_tor() {
+
+disable_tor() {
     echo "🔓 Restoring system defaults..."
     
     # Revert GNOME Proxy settings
